@@ -111,15 +111,19 @@ const SHORT = {N:'北', NE:'東北', E:'東', SE:'東南', S:'南', SW:'西南',
 
 // 把一個時相翻成看得懂的一句話，例如「綠 南、北」或「全紅」
 function phaseLabel(p){
-  const go = [], left = [], warn = [];
+  const go = [], left = [], right = [], warn = [];
   Object.entries(p.states).forEach(([d, st]) => {
     if (st.color === 'Y') warn.push(SHORT[d]);
     else if (st.color === 'G' || st.arrows.includes('S')) go.push(SHORT[d]);
-    else if (st.arrows.length) left.push(SHORT[d]);
+    else {
+      if (st.arrows.includes('L')) left.push(SHORT[d]);
+      if (st.arrows.includes('T')) right.push(SHORT[d]);
+    }
   });
-  if (!go.length && !left.length && !warn.length) return '全紅';
+  if (!go.length && !left.length && !right.length && !warn.length) return '全紅';
   return [go.length && '綠 ' + go.join('、'),
           left.length && '左轉 ' + left.join('、'),
+          right.length && '右轉 ' + right.join('、'),
           warn.length && '黃 ' + warn.join('、')].filter(Boolean).join('　');
 }
 
@@ -153,9 +157,11 @@ function syncPalette(){
 const playBtn = document.getElementById('play');
 playBtn.onclick = () => {
   playing = !playing;
+  cancelAnimationFrame(raf);
   playBtn.textContent = playing ? '暫停輪播' : '開始輪播';
   playBtn.setAttribute('aria-pressed', playing);
   if (playing){
+    if (conflict) cars = [];     // 撞在一起的車還疊著，不清掉一開始輪播就會立刻再撞
     conflict = null;
     frozen = null;
     startMs = lastMs = performance.now();
@@ -245,16 +251,18 @@ function loadScene(data){
 function adopt(raw){
   const cell = newCell();
   if (!raw || typeof raw !== 'object') return cell;
-  if (Array.isArray(raw.arms)) cell.arms = raw.arms.filter(d => DIRS[d]);
+  // hasOwn：避免 "constructor"、"toString" 這類字串穿過 DIRS / HEADS 的原型鏈
+  if (Array.isArray(raw.arms))
+    cell.arms = [...new Set(raw.arms.filter(d => Object.hasOwn(DIRS, d)))];
   cell.mesh = !!raw.mesh;
   cell.wait = !!raw.wait;
   if (Array.isArray(raw.cross)) cell.cross = raw.cross.filter(d => cell.arms.includes(d));
-  cell.offset = Math.max(0, Math.round(+raw.offset) || 0);
+  cell.offset = Math.min(3600, Math.max(0, Math.round(+raw.offset) || 0));
 
   if (raw.sig && typeof raw.sig === 'object')
     Object.entries(raw.sig).forEach(([d, s]) => {
-      if (!cell.arms.includes(d) || !s || !HEADS[s.lamps]) return;
-      cell.sig[d] = {lamps: s.lamps, ...adoptState(s, s.lamps)};
+      if (!cell.arms.includes(d) || !s || !Object.hasOwn(HEADS, s.lamps)) return;
+      cell.sig[d] = {lamps: +s.lamps, ...adoptState(s, +s.lamps)};
     });
 
   if (Array.isArray(raw.phases))
@@ -265,7 +273,7 @@ function adopt(raw){
         Object.entries(p.states).forEach(([d, s]) => {
           if (cell.sig[d] && s) states[d] = adoptState(s, cell.sig[d].lamps);
         });
-        return {t: Math.max(1, Math.round(+p.t) || 1), states};
+        return {t: Math.min(3600, Math.max(1, Math.round(+p.t) || 1)), states};
       })
       .filter(p => Object.keys(p.states).length);
   return cell;
@@ -387,7 +395,7 @@ function spawn(dt){
       if (Math.random() > dt / CAR.spawn) continue;
       const o = pickOut(cell, a);
       if (!o) continue;
-      const car = {r, c, a, o, t:0};
+      const car = {r, c, a, o, t:0, entry:true};   // entry：出生格自己的號誌也要看
       place(car);
       if (cars.some(x => Math.hypot(x.p[0]-car.p[0], x.p[1]-car.p[1]) < CAR.gap)) continue;
       cars.push(car);
@@ -410,6 +418,11 @@ function step(dt){
   const hold = cars.map(blocked);
   cars.forEach((car, i) => {
     if (hold[i]) return;
+    // 路口格的盡頭有進口號誌時，出生在那裡的車也得等綠燈才能開進格子
+    if (car.entry){
+      if (!allowed(shown(grid[car.r][car.c], car.a), turn(car.a, car.o))) return;
+      car.entry = false;
+    }
     car.t += CAR.v * dt;
     if (car.t >= 1){ if (canGo(car)) hop(car); else car.t = 1; }
   });
@@ -478,17 +491,19 @@ function autoAll(){
 }
 document.getElementById('auto').onclick = autoAll;
 
+let raf = 0;
 function tick(){
   if (!playing) return;
   const now = performance.now();
   step(Math.min(0.1, (now - lastMs) / 1000 / speed));   // 大延遲時夾住，免得車瞬移過路口
   lastMs = now;
   draw();
-  requestAnimationFrame(tick);
+  if (playing) raf = requestAnimationFrame(tick);
 }
 
 function stopPlaying(msg, freeze){
   playing = false;
+  cancelAnimationFrame(raf);     // 暫停後立刻再開始時，不能留著舊的迴圈疊成兩倍速
   frozen = freeze ? performance.now() : null;
   playBtn.textContent = '開始輪播';
   playBtn.setAttribute('aria-pressed', false);
@@ -603,7 +618,10 @@ function addPhases(cell){
     row.innerHTML = `<label>${i+1}. ${phaseLabel(p)}</label>`;
     const num = document.createElement('input');
     num.type = 'number'; num.min = '1'; num.value = p.t;
-    num.onchange = () => { p.t = Math.max(1, Math.round(+num.value) || 1); num.value = p.t; };
+    num.onchange = () => {
+      p.t = Math.min(3600, Math.max(1, Math.round(+num.value) || 1));
+      inspect(); draw();                       // 週期總秒數跟著變
+    };
     const del = document.createElement('button');
     del.className = 'btn'; del.textContent = '刪除';
     del.onclick = () => { cell.phases.splice(i, 1); inspect(); draw(); };
@@ -671,16 +689,21 @@ function addApproach(cell, d){
   const s = cell.sig[d];
   sel_(wrap, '燈具', s ? String(s.lamps) : '0',
     [['0','無號誌'],['3','三燈'],['4','四燈（含左轉燈號）'],['5','五燈（箭頭式）']], v => {
-      if (v === '0') delete cell.sig[d];
-      else {
+      if (v === '0'){
+        delete cell.sig[d];
+        cell.phases.forEach(p => delete p.states[d]);          // 燈拆了，時相裡的殘留一起清
+        cell.phases = cell.phases.filter(p => Object.keys(p.states).length);
+      } else {
         const keep = HEADS[+v];
         cell.sig[d] = {
           lamps: +v,
           color: s && keep.includes(s.color) ? s.color : 'R',
           arrows: s ? s.arrows.filter(k => keep.includes(k)) : [],
         };
-        // 既有時相沒提到這個新方向的話，先補成紅燈，之後再重新產生或手動調整
-        cell.phases.forEach(p => p.states[d] = p.states[d] || {color:'R', arrows:[]});
+        // 既有時相沒提到這個新方向的話，先補成紅燈；有的話依新燈型過濾，
+        // 否則三燈會殘留五燈的直行箭頭，車輛照箭頭放行。
+        cell.phases.forEach(p =>
+          p.states[d] = p.states[d] ? adoptState(p.states[d], +v) : {color:'R', arrows:[]});
       }
       draw(); inspect();
     });
