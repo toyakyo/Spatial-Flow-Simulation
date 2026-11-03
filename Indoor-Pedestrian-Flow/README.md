@@ -46,4 +46,4 @@ node headless.js scenes/xxx.json --json out.json
 - `sim.js` — 模擬核心（無 DOM，瀏覽器與 Node 共用）
 - `headless.js` — Node 批次執行
 - `server.py` — 靜態檔案 + `scenes/*.json` 存取（標準函式庫）
-- `scenes/` — 範例場景：`tainan-station.json`（示意大廳）、`tainan-b1-piano.json`（依使用者提供的配置圖與現場照片繪製的 B1 公共鋼琴，尺寸為估計值，圍欄位置為依照片的推測）
+- `scenes/` — `tainan-b1-piano.json`：預設場景（依使用者提供的配置圖與現場照片繪製的 B1 公共鋼琴，尺寸為估計值，圍欄位置為依照片的推測），不能從介面刪除；其他場景可自行存取與刪除
